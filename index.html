@@ -209,20 +209,26 @@ function roomSource(){let at=0,t0=0,on=false;const time=()=>on?at+(performance.n
 // The player's sound is off limits to a page, so the phone hears it from its own speaker.
 // Only the note times are kept. The recording never leaves memory.
 const MICLAG=.04;
-async function openMic(){const c=ac();try{if(navigator.audioSession)navigator.audioSession.type='play-and-record'}catch{}
+async function openMic(){try{if(navigator.audioSession)navigator.audioSession.type='play-and-record'}catch{}
   const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+  // A context made before the microphone opens can stay silent on iPhone, so make a new one here.
+  const c=new (window.AudioContext||window.webkitAudioContext)(),track=stream.getAudioTracks()[0];c.resume();
   const inp=c.createMediaStreamSource(stream),sp=c.createScriptProcessor(4096,1,1),mute=c.createGain();mute.gain.value=0;const step=Math.max(1,Math.round(c.sampleRate/22050)),sr=c.sampleRate/step,parts=[],marks=[];let n=0;
-  const m={level:0,src:null,stop(){sp.onaudioprocess=null;inp.disconnect();sp.disconnect();stream.getTracks().forEach(t=>t.stop());try{if(navigator.audioSession)navigator.audioSession.type='playback'}catch{}},
+  const m={level:0,best:0,at:0,src:null,ctx:c,
+    // iPhone can pause capture when the video starts: nudge it, and say which problem it is
+    wake(){if(c.state!=='running')c.resume().catch(()=>{})},
+    state(){return track.readyState==='ended'||track.muted||c.state!=='running'||performance.now()-m.at>1500?'blocked':m.best<1e-5?'silent':m.level<.0015?'faint':'ok'},
+    stop(){sp.onaudioprocess=null;inp.disconnect();sp.disconnect();stream.getTracks().forEach(t=>t.stop());c.close().catch(()=>{});try{if(navigator.audioSession)navigator.audioSession.type='playback'}catch{}},
     async notes(progress){const d=new Float32Array(n);let o=0;for(const q of parts){d.set(q,o);o+=q.length}
-      const lv=parts.map(q=>q.reduce((a,b)=>Math.max(a,Math.abs(b)),0)).sort((a,b)=>a-b),k=.7/(lv[lv.length*.9|0]||1);if(k>700)return null;for(let i=0;i<n;i++)d[i]*=k;
+      const lv=parts.map(q=>q.reduce((a,b)=>Math.max(a,Math.abs(b)),0)).sort((a,b)=>a-b),k=.7/(lv[lv.length*.9|0]||1);if(k>70000)return null;for(let i=0;i<n;i++)d[i]*=k;
       const an=await analyse({sampleRate:sr,numberOfChannels:1,duration:n/sr,getChannelData:()=>d},progress);
       const at=t=>{const x=t*sr;let l=0,h=marks.length-1;while(l<h){const q=l+h>>1;marks[q][0]<x?l=q+1:h=q}return marks[l][1]-(marks[l][0]-x)/sr};
       const R=x=>Math.round(x*1000)/1000;an.on=an.on.map(o=>({t:R(at(o.t)-MICLAG),v:R(o.v),p:R(o.p),s:R(o.s)})).filter((o,i,a)=>!i||o.t>a[i-1].t);an.dur=marks.at(-1)[1];return an}};
-  sp.onaudioprocess=e=>{if(!m.src?.playing()||n>sr*600)return;const x=e.inputBuffer.getChannelData(0),q=new Float32Array(x.length/step|0);let pk=0;for(let i=0;i<q.length;i++){let v=0;for(let k=0;k<step;k++)v+=x[i*step+k];q[i]=v/step;pk=Math.max(pk,Math.abs(q[i]))}m.level=pk;parts.push(q);n+=q.length;marks.push([n,m.src.time()])};
+  sp.onaudioprocess=e=>{m.at=performance.now();if(!m.src?.playing()||n>sr*600)return;const x=e.inputBuffer.getChannelData(0),q=new Float32Array(x.length/step|0);let pk=0;for(let i=0;i<q.length;i++){let v=0;for(let k=0;k<step;k++)v+=x[i*step+k];q[i]=v/step;pk=Math.max(pk,Math.abs(q[i]))}m.level=Math.max(pk,m.level*.9);m.best=Math.max(m.best,pk);parts.push(q);n+=q.length;marks.push([n,m.src.time()])};
   inp.connect(sp);sp.connect(mute).connect(c.destination);return m}
 async function finishListen(){const g=G,m=g.mic;if(g.state!=='listen')return;g.state='done';g.src.pause();m.stop();g.mic=null;const s=song;s.name=g.src.title()||s.name;s.dur=g.src.dur;overlay('<h2>Writing the notes</h2><p id="pc">Almost there…</p>');
-  let an;try{an=await m.notes(p=>$('pc').textContent=Math.round(p*100)+'%')}catch(e){console.error(e)}
-  if(G!==g)return;if(!an||an.on.length<8){overlay('<h2>I couldn’t hear the song</h2><p>Turn the volume up, take headphones off, and try again somewhere quiet.</p><button class="go" id="q">OK</button>');$('q').onclick=quit;return}
+  const why=m.best<1e-5;let an;try{an=await m.notes(p=>$('pc').textContent=Math.round(p*100)+'%')}catch(e){console.error(e)}
+  if(G!==g)return;if(!an||an.on.length<8){overlay('<h2>I couldn’t hear the song</h2><p>'+(why?'Your phone gave the game no sound from the microphone while the video played. Use Play and tap the beat, tap your own notes, or add the song as an audio file.':'Too few notes came through. Take headphones off and try again somewhere quiet.')+'</p><button class="go" id="q">OK</button>');$('q').onclick=quit;return}
   s.an=an;delete s.notes;keep();quit()}
 
 /* ---------- built-in songs (original, made in code) ---------- */
@@ -348,7 +354,9 @@ function tick(){requestAnimationFrame(tick);
   if(g.src.playing()&&g.state!=='listen'&&$('msg').textContent.startsWith('Press play')){if(g.state==='tap')msg('Tap the beat','Tap anywhere below the video, 12 times, in time with the drums.');else if(g.state==='rec')msg('Play along','Press the frets with the song, then press Finish.')}
   const over=g.src.ended?.()||(song.type!=='yt'&&raw>g.src.dur+.4);
   if(over&&g.state==='play')return results();if(over&&g.state==='rec')return finishRec();if(over&&g.state==='listen')return finishListen();
-  if(g.state==='listen'&&g.src.playing()){const f=x=>(x/60|0)+':'+String(x%60|0).padStart(2,'0'),h=['Listening','Hearing it well'][+(g.mic.level>.01)]+' '+f(raw)+' of '+f(g.src.dur);if($('msg').dataset.h!==h){$('msg').dataset.h=h;msg(h,g.mic.level>.01?'Press Finish to stop early.':'Too quiet. Turn the volume up.')}}
+  if(g.state==='listen'&&g.src.playing()){const f=x=>(x/60|0)+':'+String(x%60|0).padStart(2,'0'),now=performance.now();g.heardAt??=now;const st=g.mic.state(),bad=st==='blocked'||st==='silent';if(bad&&now-(g.woke||0)>1000){g.woke=now;g.mic.wake()}
+    const wait=now-g.heardAt<4000,h=(bad&&!wait?'No sound from the mic ':'Listening ')+f(raw)+' of '+f(g.src.dur),p=bad?(wait?'Starting the microphone…':'Tap anywhere below the video to wake the microphone.'):st==='faint'?'Faint, but I can hear it. Keep going.':'Hearing it well. Press Finish to stop early.';
+    if($('msg').dataset.h!==h+p){$('msg').dataset.h=h+p;msg(h,p+' Mic level '+(g.mic.level*100).toFixed(2)+'%')}}
   draw($('cv'),{t,notes:g.notes,from:g.i,held:g.held,beat:g.beat,phase:g.phase,surge:g.surgeEnd>t,fx:g.fx,now:performance.now()})}
 
 function overlay(html){const o=$('over');o.innerHTML='<div class="col">'+html+'</div>';o.hidden=false;return o}
@@ -371,7 +379,7 @@ const ptr=new Map(),keys=new Set();
 const inside=(e,el,pad=0)=>{const r=el.getBoundingClientRect();return e.clientX>=r.left-pad&&e.clientX<=r.right+pad&&e.clientY>=r.top-pad&&e.clientY<=r.bottom+pad};
 const laneAt=x=>{const r=$('frets').getBoundingClientRect();return Math.max(0,Math.min(4,(x-r.left)/r.width*5|0))};
 function sync(){if(!G)return;const h=[0,0,0,0,0];for(const p of ptr.values())if(p.k==='f')h[p.l]=1;for(const k of keys)h[k]=1;const down=[];h.forEach((v,l)=>{if(v&&!G.held[l])down.push(l)});const ch=h.some((v,l)=>v!==G.held[l]);G.held=h;if(ch)fretsChanged(down)}
-$('play').addEventListener('pointerdown',e=>{if(!G||e.target.closest('button,#vid'))return;e.preventDefault();
+$('play').addEventListener('pointerdown',e=>{if(!G||e.target.closest('button,#vid'))return;G.mic?.wake();e.preventDefault();
   if(inside(e,$('frets'))){ptr.set(e.pointerId,{k:'f',l:laneAt(e.clientX)});sync()}
   else if(opt.mode!=='tap'&&inside(e,$('strum'))){ptr.set(e.pointerId,{k:'s',y:e.clientY,d:0});strum()}
   else if(inside(e,$('pow'))&&G.state==='play')surge();
