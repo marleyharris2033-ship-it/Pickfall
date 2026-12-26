@@ -117,7 +117,7 @@ grid-template:"vid vid" auto "hud hud" 48px "road road" minmax(0,1fr) "fret fret
 {
 // Inside Claude a page may not embed YouTube, so there the song plays on another device and the game keeps its own clock.
 const HERE='inClaude' in document.documentElement.dataset;
-const WEB='https://pickfall-game.higgsfield.app/';
+const WEB='https://marleyharris2033-ship-it.github.io/Pickfall/';
 const $=i=>document.getElementById(i), COL=['#1fb457','#e8303a','#ffd21f','#2f7df6','#ff8a1c'], NAMES=['Green','Red','Yellow','Blue','Orange'];
 const store={get(k,d){try{return JSON.parse(localStorage.getItem('pickfall.'+k))??d}catch{return d}},set(k,v){try{localStorage.setItem('pickfall.'+k,JSON.stringify(v))}catch{}}};
 const opt=Object.assign({diff:1,mode:'strum',lag:0},store.get('opt',{}));

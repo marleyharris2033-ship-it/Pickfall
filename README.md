@@ -2,6 +2,8 @@
 
 A five-fret rhythm game for phones. It is one HTML file with no build step and an original look, name and songs.
 
+Play it: https://marleyharris2033-ship-it.github.io/Pickfall/
+
 ## Play
 
 - **Built-in songs:** four original tunes, made in code.
