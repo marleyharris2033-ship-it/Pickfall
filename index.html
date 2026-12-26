@@ -86,7 +86,7 @@ grid-template:"vid vid" auto "hud hud" 48px "road road" minmax(0,1fr) "fret fret
   <section id="ready"><h3>Ready to play</h3><div class="two" id="tunes"></div></section>
   <button id="pick">Add a song from my phone</button>
   <input type="file" id="file" accept="audio/*,video/mp4" hidden>
-  <p class="dim" id="how">For a link, tap the beat to start fast, or let the game listen once and write notes from the song. Files from your phone get notes from the music straight away.</p>
+  <p class="dim" id="how">For a link, tap the beat to start fast, or add a note file of the song so the notes follow the real tune. Files from your phone get notes from the music straight away.</p>
   <section id="mine" hidden><h3>Your songs</h3><div id="songs"></div></section>
 </div></main>
 
@@ -96,6 +96,7 @@ grid-template:"vid vid" auto "hud hud" 48px "road road" minmax(0,1fr) "fret fret
   <div><p>Difficulty</p><div class="seg" id="diff"></div></div>
   <div><p>Controls</p><div class="seg" id="ctl"></div><p class="dim" id="ctlhelp"></p></div>
   <button class="go" id="start">Play</button>
+  <div id="tabbox"><button id="tabadd" style="width:100%"></button><input type="file" id="tabfile" hidden><label id="trackrow" class="f" style="display:grid;gap:6px;margin-top:10px">Part to play<select id="track" style="height:48px;width:100%;border:0;border-radius:10px;padding:0 12px;background:var(--ink);color:#2b0d18"></select></label><p class="dim" id="tabhelp" role="status" style="margin-top:8px"></p></div>
   <div id="earbox"><button id="ear" style="width:100%"></button><p class="dim" id="earhelp" style="margin-top:8px"></p></div>
   <button id="rec">Tap my own notes</button>
   <p class="dim" id="rechelp">Play the frets along with the song once. What you press becomes the notes.</p>
@@ -175,7 +176,7 @@ async function analyse(buf,progress){
 function audioChart(a,diff){
   const b=60/a.bpm,gap=[b*.95,b*.48,Math.max(.16,b*.24),.11][diff],n=LANES[diff],keep=[];
   // strongest first, then enforce spacing
-  const used=[];for(const o of [...a.on].sort((x,y)=>y.v-x.v)){if(o.t<1.2||o.t>a.dur-.6)continue;let i=lower(used,o.t);if((i&&o.t-used[i-1]<gap)||(i<used.length&&used[i]-o.t<gap))continue;used.splice(i,0,o.t);keep.push(o)}
+  const used=[];for(const o of [...a.on].sort((x,y)=>y.v-x.v)){if(o.t<(a.from??1.2)||o.t>a.dur-.6)continue;let i=lower(used,o.t);if((i&&o.t-used[i-1]<gap)||(i<used.length&&used[i]-o.t<gap))continue;used.splice(i,0,o.t);keep.push(o)}
   keep.sort((x,y)=>x.t-y.t);const strong=[...keep].map(o=>o.v).sort((x,y)=>y-x)[Math.floor(keep.length*[0,.08,.16,.22][diff])]??9e9;
   let last=-1;const out=keep.map((o,i)=>{const near=keep.slice(Math.max(0,i-8),i+9).map(x=>x.p).sort((x,y)=>x-y),lo=near[0],hi=near[near.length-1];
     let l=hi-lo<.08?(last<0?1:last):Math.min(n-1,(o.p-lo)/(hi-lo)*n|0);
@@ -183,6 +184,40 @@ function audioChart(a,diff){
     const nx=keep[i+1]?keep[i+1].t:a.dur;let len=0;if(nx-o.t>b*1.3){len=Math.min(o.s,nx-.2-o.t);if(len<b*.8)len=0}
     const lanes=[l];if(diff&&o.v>strong)lanes.push(l+1<n?l+1:l-1);return{t:o.t,lanes:lanes.sort(),len}});
   return stars(out,b)}
+
+/* ---------- note files: MIDI and .chart ---------- */
+// Both give tracks: {name, ev:[[seconds, pitch, length]]} or, when made for five frets, {name, five:{difficulty:[[seconds, lane, length]]}}
+function tempoClock(tempos,res){tempos.sort((a,b)=>a[0]-b[0]);let at=0,last=0,us=5e5;const m=[[0,0,us]];for(const[k,u]of tempos){at+=(k-last)*us/1e6/res;last=k;us=u;m.push([k,at,us])}
+  return{bpm:6e7/(tempos[0]?.[1]||5e5),sec:k=>{let l=0,h=m.length-1;while(l<h){const q=l+h+1>>1;m[q][0]<=k?l=q:h=q-1}return m[l][1]+(k-m[l][0])*m[l][2]/1e6/res}}}
+const FIVE=[60,72,84,96]; // lowest pitch of each difficulty in five-fret MIDI tracks
+function readMidi(buf){const d=new DataView(buf),str=(o,n)=>String.fromCharCode(...new Uint8Array(buf,o,n));if(str(0,4)!=='MThd')throw Error('not midi');const res=d.getUint16(12);if(res&0x8000||!res)throw Error('timing');
+  let o=8+d.getUint32(4);const tempos=[],raw=[];
+  while(o+8<=buf.byteLength){const id=str(o,4),end=Math.min(buf.byteLength,o+8+d.getUint32(o+4));o+=8;if(id!=='MTrk'){o=end;continue}
+    let k=0,run=0,name='';const open={},by={};const vlq=()=>{let v=0,b;do{b=d.getUint8(o++);v=v<<7|b&127}while(b&128);return v};
+    while(o<end){k+=vlq();let st=d.getUint8(o);if(st&128)o++;else st=run;
+      if(st===255){const ty=d.getUint8(o++),n=vlq();if(ty===81&&n===3)tempos.push([k,d.getUint8(o)<<16|d.getUint16(o+1)]);else if(ty===3&&!name)name=str(o,n).replace(/[^\x20-\x7e]/g,'').trim();o+=n;if(ty===47)break;continue}
+      if(st===240||st===247){o+=vlq();continue}
+      if(st<128)throw Error('damaged');run=st;const ch=st&15,hi=st>>4,a=d.getUint8(o++),b=hi===12||hi===13?0:d.getUint8(o++),t=by[ch]??={ch,pg:0,ev:[]};
+      if(hi===12){if(!t.ev.length)t.pg=a}else if(hi===9&&b){(open[ch*128+a]??=[]).push(k)}else if(hi===8||hi===9){const s=open[ch*128+a]?.shift();if(s!==undefined)t.ev.push([s,a,k-s])}}
+    o=end;for(const t of Object.values(by))if(t.ev.length)raw.push({...t,name})}
+  const c=tempoClock(tempos,res),tracks=[];
+  for(const t of raw){const five=/^(PART (GUITAR|BASS|RHYTHM|KEYS|GUITAR COOP)|T1 GEMS)$/i.test(t.name),ev=t.ev.sort((a,b)=>a[0]-b[0]).map(([k,p,l])=>[c.sec(k),p,l>res/3?c.sec(k+l)-c.sec(k):0]);
+    if(five){const f={};FIVE.forEach((lo,i)=>{const e=ev.filter(x=>x[1]>=lo&&x[1]<lo+5).map(x=>[x[0],x[1]-lo,x[2]]);if(e.length)f[i]=e});if(Object.keys(f).length)tracks.push({name:t.name,five:f})}
+    else if(t.ch!==9)tracks.push({name:t.name||(t.pg>=24&&t.pg<32?'Guitar':t.pg>=32&&t.pg<40?'Bass':'Part '+(tracks.length+1)),ev,gtr:t.pg>=24&&t.pg<32})}
+  return{bpm:c.bpm,tracks}}
+function readChart(text){const sec={};for(const m of text.matchAll(/\[(\w+)\]\s*\{([^}]*)\}/g))sec[m[1]]=m[2].split(/\r?\n/).map(l=>/^\s*(\w+)\s*=\s*(.+?)\s*$/.exec(l)).filter(Boolean).map(l=>[l[1],l[2]]);
+  const res=+(sec.Song||[]).find(l=>l[0]==='Resolution')?.[1]||192,tempos=(sec.SyncTrack||[]).map(([k,v])=>[+k,/^B (\d+)/.exec(v)?.[1]]).filter(x=>x[1]>0).map(([k,b])=>[k,6e10/b]),c=tempoClock(tempos,res),tracks=[];
+  for(const[key,name]of[['Single','Lead guitar'],['DoubleGuitar','Second guitar'],['DoubleRhythm','Rhythm guitar'],['DoubleBass','Bass'],['Keyboard','Keys']]){const five={};DIFF.map((_,i)=>['Easy','Medium','Hard','Expert'][i]).forEach((n,i)=>{const e=(sec[n+key]||[]).map(([k,v])=>{const m=/^N (\d+) (\d+)/.exec(v);return m&&(m[1]<5||m[1]==7)?[c.sec(+k),m[1]==7?0:+m[1],+m[2]?c.sec(+k+ +m[2])-c.sec(+k):0]:null}).filter(Boolean);if(e.length)five[i]=e});if(Object.keys(five).length)tracks.push({name,five})}
+  return{bpm:c.bpm,tracks}}
+function readNotes(name,buf){const text=()=>{const u=new Uint8Array(buf);return new TextDecoder(u[0]===255&&u[1]===254?'utf-16le':'utf-8').decode(buf)};
+  const f=new Uint8Array(buf,0,4).join()==='77,84,104,100'?readMidi(buf):readChart(text());f.tracks=f.tracks.filter(t=>t.five||t.ev.length>7);if(!f.tracks.length)throw Error('empty');
+  const rank=t=>(t.five?1e6:0)+(/lead|solo/i.test(t.name)?3e5:0)+(/guit|gtr/i.test(t.name)||t.gtr?2e5:0)-(/bass|drum|vocal|voice/i.test(t.name)?1e5:0)+(t.ev?.length||0);
+  f.tracks.sort((a,b)=>rank(b)-rank(a));return{name:name.replace(/\.\w+$/,''),bpm:f.bpm,tracks:f.tracks,pick:0,off:null}}
+function tabChart(tab,diff){const t=tab.tracks[tab.pick],b=60/tab.bpm;
+  if(t.five){const d=[diff,diff+1,diff+2,diff+3,diff-1,diff-2,diff-3].find(x=>t.five[x]),out=[];for(const[at,l,len]of[...t.five[d]].sort((a,b)=>a[0]-b[0])){const q=out.at(-1);if(q&&at-q.t<.01){if(!q.lanes.includes(l))q.lanes.push(l),q.lanes.sort()}else out.push({t:at,lanes:[l],len:len>b*.4?len:0})}return stars(out,b)}
+  const on=[];for(const[at,p,len]of t.ev){const q=on.at(-1);if(q&&at-q.t<.03){q.n++;q.p=Math.max(q.p,p/12);q.s=Math.max(q.s,len)}else on.push({t:at,p:p/12,s:len,n:1})}
+  for(const o of on){const f=o.t/b,e=x=>Math.abs(f*x-Math.round(f*x))<.06*x;o.v=(e(1)?3:e(2)?2:1)+Math.min(4,o.n)*.2}
+  return audioChart({on,bpm:tab.bpm,from:-1,dur:on.at(-1).t+on.at(-1).s+2},diff)}
 function lower(a,x){let l=0,h=a.length;while(l<h){const m=l+h>>1;a[m]<x?l=m+1:h=m}return l}
 // Fit a steady beat through the taps, allowing for skipped ones
 function fitBeat(ts){const d=ts.slice(1).map((t,i)=>t-ts[i]).sort((a,b)=>a-b),med=d[d.length>>1];let k=0;const ks=[0];for(let i=1;i<ts.length;i++){k+=Math.max(1,Math.round((ts[i]-ts[i-1])/med));ks.push(k)}
@@ -297,21 +332,25 @@ async function begin(kind){let mic;if(kind==='listen'){try{mic=await openMic()}c
     if(G!==g||g.dead){src.stop();mic?.stop();return}g.src=src;
     if(kind==='listen'){mic.src=src;g.state='listen';hud();msg('Press play on the video','Volume up, headphones off. The game listens to the whole song once.')}
     else if(kind==='rec'){g.state='rec';msg('Press play on the video','Then play the frets along with the song.')}
-    else if(song.notes||song.an||song.bpm){ready()}
+    else if(song.tab&&!song.notes&&song.tab.off===null)askFirst();
+    else if(song.notes||song.tab||song.an||song.bpm){ready()}
     else{g.state='tap';msg('Press play on the video','Then tap anywhere below it, in time with the beat, 12 times.')}
     src.play();
-  }else{g.src=bufferSource(song.buf);if(kind==='rec'){g.state='rec';msg('Play along','Press the frets with the song.')}else{ready()}g.src.play()}
+  }else{g.src=bufferSource(song.buf);if(kind==='rec'){g.state='rec';msg('Play along','Press the frets with the song.')}else if(song.tab&&!song.notes&&song.tab.off===null)askFirst();else{ready()}g.src.play()}
 }
-function askBeat(){G.state='tap';G.taps=[];msg('Start the song','Play it on another device, then tap anywhere here 12 times, in time with the beat.')}
+function askFirst(){G.state='sync';msg(song.type==='yt'&&!HERE?'Press play on the video':'Tap on the first note',FIRST())}
+const FIRST=()=>'Tap anywhere below the video the moment you hear the first note of '+song.tab.tracks[song.tab.pick].name+'. The rest will follow.';
+function askBeat(){if(song.tab)return askFirst();G.state='tap';G.taps=[];msg('Start the song','Play it on another device, then tap anywhere here 12 times, in time with the beat.')}
 function ready(){const g=G;g.i=0;g.ph={};if(song.notes)g.notes=song.notes.map(n=>({...n}));
+  else if(song.tab){g.notes=tabChart(song.tab,opt.diff);for(const n of g.notes)n.t+=song.tab.off;g.notes=g.notes.filter(n=>n.t>g.src.time()+.15)}
   else if(song.an)g.notes=audioChart(song.an,opt.diff);
   else if(song.type==='yt'){g.beat=60/song.bpm;g.phase=song.phase;g.notes=gridChart(song.bpm,song.phase,Math.max(2.5,g.src.time()+2.2),g.src.dur||song.dur||240,opt.diff,song.id)}
   for(const n of g.notes)if(n.star)(g.ph[n.star]??={n:0,ok:0}).n++;
   g.state='play';msg(song.type==='yt'&&!g.src.playing()?'Press play on the video':'')}
 function fail(m){if(G){G.dead=true;G.mic?.stop();G.src?.stop()}G=null;show('home');$('err').hidden=false;$('err').textContent=m}
-function quit(){G?.mic?.stop();G?.src?.stop();G=null;show('setup');drawSetup()}
+function quit(){if(song?.tab)keep();G?.mic?.stop();G?.src?.stop();G=null;show('setup');drawSetup()}
 
-function hitNote(n){const g=G,d=g.t-n.t;n.hit=true;g.hits++;g.streak++;g.best=Math.max(g.best,g.streak);g.off.push(d);g.score+=50*n.lanes.length*mult();
+function hitNote(n){const g=G,d=g.t-n.t;n.hit=true;g.hits++;g.streak++;g.best=Math.max(g.best,g.streak);if(song.tab&&!song.notes){const e=d*.12;song.tab.off+=e;for(let i=g.i;i<g.notes.length;i++){const q=g.notes[i];if(!q.hit&&!q.miss)q.t+=e}}g.off.push(d);g.score+=50*n.lanes.length*mult();
   for(const l of n.lanes)g.fx.push({l,at:performance.now()});g.fx=g.fx.slice(-20);if(n.len){n.live=true;n.paid=g.t}
   if(n.star&&++g.ph[n.star].ok===g.ph[n.star].n){g.power=Math.min(1,g.power+.25);judge('Surge up','#b7a5ff')}
   else if(g.streak%50===0)judge(g.streak+' in a row','#ffcf33');else judge(Math.abs(d)<.045?'Perfect':d<0?'Early':'Late',Math.abs(d)<.045?'#ffcf33':'#fff3dc');
@@ -319,21 +358,22 @@ function hitNote(n){const g=G,d=g.t-n.t;n.hit=true;g.hits++;g.streak++;g.best=Ma
 function brk(){G.streak=0;G.src.duck(true);hud()}
 const match=n=>{const h=G.held;if(n.lanes.length>1)return h.every((v,l)=>!!v===n.lanes.includes(l));return h[n.lanes[0]]&&!h.slice(n.lanes[0]+1).some(Boolean)};
 const near=()=>{const g=G,r=[];for(let i=g.i;i<g.notes.length;i++){const n=g.notes[i];if(n.t>g.t+WIN)break;if(!n.hit&&!n.miss&&n.t>g.t-WIN)r.push(n)}return r};
-function strum(){const g=G;if(!g)return;$('strum').classList.add('on');setTimeout(()=>$('strum').classList.remove('on'),70);if(g.state==='tap')return tapBeat();if(g.state!=='play'||opt.mode==='tap')return;
+function strum(){const g=G;if(!g)return;$('strum').classList.add('on');setTimeout(()=>$('strum').classList.remove('on'),70);if(g.state==='tap'||g.state==='sync')return tapBeat();if(g.state!=='play'||opt.mode==='tap')return;
   const c=near();if(!c.length)return;const m=c.find(match);if(m){hitNote(m);g.pend=0}else g.pend=performance.now()} // small grace if the strum lands just before the fret
 function fretsChanged(down){const g=G;if(!g)return;for(let l=0;l<5;l++)$('frets').children[l].classList.toggle('on',!!g.held[l]);
   if(g.state==='rec'){const t=g.t;for(let l=0;l<5;l++){if(g.held[l]&&!g.open[l])g.open[l]={l,t};else if(!g.held[l]&&g.open[l]){g.rec.push({...g.open[l],e:t});delete g.open[l]}}for(const l of down)g.fx.push({l,at:performance.now()});return}
-  if(g.state==='tap'){if(down.length)tapBeat();return}if(g.state!=='play')return;
+  if(g.state==='tap'||g.state==='sync'){if(down.length)tapBeat();return}if(g.state!=='play')return;
   if(opt.mode==='tap'){for(const l of down){const n=near().find(n=>n.lanes.includes(l)&&!(n.got??=[]).includes(l));if(!n){continue}n.got.push(l);if(n.got.length===n.lanes.length)hitNote(n)}}
   else if(g.pend&&performance.now()-g.pend<75){const m=near().find(match);if(m){hitNote(m);g.pend=0}}}
 function surge(){const g=G;if(!g||g.state!=='play'||g.power<.5||g.surgeEnd>g.t)return;g.surgeLen=g.power*16;g.surgeEnd=g.t+g.surgeLen;g.power=0;judge('Surge!','#b7a5ff');hud()}
 function tapBeat(){const g=G;if(!g.src?.playing()){msg('Press play on the video','The beat count starts once the song is playing.');return}
-  const t=g.src.time()-opt.lag/1000;if(g.taps.length&&t-g.taps.at(-1)<.2)return;if(g.taps.length&&(t-g.taps.at(-1)>2.5||t<g.taps.at(-1)))g.taps=[];g.taps.push(t);const left=12-g.taps.length;for(let l=0;l<5;l++)g.fx.push({l,at:performance.now()});
+  const t=g.src.time()-opt.lag/1000;if(g.state==='sync'){song.tab.off=t-tabChart(song.tab,opt.diff)[0].t;song.name=g.src.title?.()||song.name;keep();ready();msg('Here come the notes');setTimeout(()=>G===g&&g.state==='play'&&msg(''),1200);return}
+  if(g.taps.length&&t-g.taps.at(-1)<.2)return;if(g.taps.length&&(t-g.taps.at(-1)>2.5||t<g.taps.at(-1)))g.taps=[];g.taps.push(t);const left=12-g.taps.length;for(let l=0;l<5;l++)g.fx.push({l,at:performance.now()});
   if(left>0){msg(left+' more','Keep tapping on the beat.');return}
   const f=fitBeat(g.taps);if(f.err>.07){g.taps=[];msg('Let’s try that again','Those taps were uneven. Tap a steady 12 with the drums.');return}
   let{bpm,phase}=f;while(bpm<70)bpm*=2;while(bpm>185)bpm/=2;phase=g.taps[0]+Math.round((phase-g.taps[0])/(60/bpm))*60/bpm;
   song.bpm=bpm;song.phase=phase;song.dur=g.src.dur;song.name=g.src.title()||song.name;keep();ready();msg('Here come the notes');setTimeout(()=>G===g&&g.state==='play'&&msg(''),1600)}
-function keep(){if(song.type!=='yt')return;const{type,id,name,bpm,phase,dur,notes,an}=song;songs=[{type,id,name,bpm,phase,dur,notes,an},...songs.filter(s=>s.id!==id)].slice(0,30);saveSongs()}
+function keep(){if(song.type!=='yt')return;const{type,id,name,bpm,phase,dur,notes,an}=song,tab=song.tab&&{...song.tab,tracks:[song.tab.tracks[song.tab.pick]],pick:0};songs=[{type,id,name,bpm,phase,dur,notes,an,tab},...songs.filter(s=>s.id!==id)].slice(0,30);saveSongs()}
 function finishRec(){const g=G;for(const l in g.open)g.rec.push({...g.open[l],e:g.t});const r=g.rec.sort((a,b)=>a.t-b.t),out=[];for(const x of r){const p=out.at(-1),len=x.e-x.t>.45?x.e-x.t:0;if(p&&x.t-p.t<.06){if(!p.lanes.includes(x.l)){p.lanes.push(x.l);p.lanes.sort()}p.len=Math.min(p.len,len)}else{if(p&&p.len)p.len=Math.max(0,Math.min(p.len,x.t-p.t-.08));out.push({t:x.t-opt.lag/1000,lanes:[x.l],len})}}
   if(out.length<4){quit();return}song.notes=stars(out,.5);if(song.type==='yt')song.name=g.src.title()||song.name;keep();quit()}
 
@@ -351,7 +391,7 @@ function tick(){requestAnimationFrame(tick);
     if(g.pend&&performance.now()-g.pend>75){g.pend=0;judge('Wrong fret','#ffb3a0');brk()}
     if(ch||g.surgeEnd>-9)hud();
   }
-  if(g.src.playing()&&g.state!=='listen'&&$('msg').textContent.startsWith('Press play')){if(g.state==='tap')msg('Tap the beat','Tap anywhere below the video, 12 times, in time with the drums.');else if(g.state==='rec')msg('Play along','Press the frets with the song, then press Finish.')}
+  if(g.src.playing()&&g.state!=='listen'&&$('msg').textContent.startsWith('Press play')){if(g.state==='tap')msg('Tap the beat','Tap anywhere below the video, 12 times, in time with the drums.');else if(g.state==='sync')msg('Tap on the first note',FIRST());else if(g.state==='rec')msg('Play along','Press the frets with the song, then press Finish.')}
   const over=g.src.ended?.()||(song.type!=='yt'&&raw>g.src.dur+.4);
   if(over&&g.state==='play')return results();if(over&&g.state==='rec')return finishRec();if(over&&g.state==='listen')return finishListen();
   if(g.state==='listen'&&g.src.playing()){const f=x=>(x/60|0)+':'+String(x%60|0).padStart(2,'0'),now=performance.now();g.heardAt??=now;const st=g.mic.state(),bad=st==='blocked'||st==='silent';if(bad&&now-(g.woke||0)>1000){g.woke=now;g.mic.wake()}
@@ -362,8 +402,8 @@ function tick(){requestAnimationFrame(tick);
 function overlay(html){const o=$('over');o.innerHTML='<div class="col">'+html+'</div>';o.hidden=false;return o}
 const lagRow=()=>`<div><p>Timing: <b id="lagv">${opt.lag} ms</b></p><div class="two"><button id="lm">Notes earlier</button><button id="lp">Notes later</button></div></div>`;
 function wireLag(){const set=d=>{opt.lag=Math.max(-400,Math.min(400,opt.lag+d));store.set('opt',opt);$('lagv').textContent=opt.lag+' ms'};$('lm').onclick=()=>set(-20);$('lp').onclick=()=>set(20)}
-function pause(){const g=G;if(!g)return;if(g.state==='rec')return finishRec();if(g.state==='listen')return finishListen();if(!g.src)return quit();g.src.pause();overlay(`<h2>Paused</h2><button class="go" id="res">Keep playing</button><button id="again">Restart</button>${HERE&&song.type==='yt'?'<button id="fin">See my score</button>':''}${lagRow()}<button id="q">Quit song</button>`);wireLag();
-  if($('fin'))$('fin').onclick=results;
+function pause(){const g=G;if(!g)return;if(g.state==='rec')return finishRec();if(g.state==='listen')return finishListen();if(!g.src)return quit();g.src.pause();overlay(`<h2>Paused</h2><button class="go" id="res">Keep playing</button><button id="again">Restart</button>${HERE&&song.type==='yt'?'<button id="fin">See my score</button>':''}${song.tab&&!song.notes?'<button id="sy">Line up the first note again</button>':''}${lagRow()}<button id="q">Quit song</button>`);wireLag();
+  if($('sy'))$('sy').onclick=()=>{song.tab.off=null;again()};if($('fin'))$('fin').onclick=results;
   $('res').onclick=()=>{$('over').hidden=true;g.src.play();if(HERE&&song.type==='yt'){g.notes=[];g.pend=0;askBeat()}else if(song.type==='yt')msg('Press play on the video')};$('again').onclick=again;$('q').onclick=quit}
 function again(){G?.src?.stop();begin('play')}
 function results(){const g=G,n=g.hits+g.missed,acc=n?g.hits/n:0,avg=g.off.length?Math.round(g.off.reduce((a,b)=>a+b,0)/g.off.length*1000):0,fix=g.off.length>15&&Math.abs(avg)>25;
@@ -383,7 +423,7 @@ $('play').addEventListener('pointerdown',e=>{if(!G||e.target.closest('button,#vi
   if(inside(e,$('frets'))){ptr.set(e.pointerId,{k:'f',l:laneAt(e.clientX)});sync()}
   else if(opt.mode!=='tap'&&inside(e,$('strum'))){ptr.set(e.pointerId,{k:'s',y:e.clientY,d:0});strum()}
   else if(inside(e,$('pow'))&&G.state==='play')surge();
-  else if(G.state==='tap')tapBeat()});
+  else if(G.state==='tap'||G.state==='sync')tapBeat()});
 addEventListener('pointermove',e=>{const p=ptr.get(e.pointerId);if(!p)return;if(p.k==='f'){const l=laneAt(e.clientX);if(l!==p.l){p.l=l;sync()}}
   else{const d=Math.sign(e.clientY-p.y);if(d===p.d)p.y=e.clientY;else if(Math.abs(e.clientY-p.y)>22){const turned=p.d!==0;p.d=d;p.y=e.clientY;if(turned)strum()}}});
 const up=e=>{if(ptr.delete(e.pointerId))sync()};addEventListener('pointerup',up);addEventListener('pointercancel',up);
@@ -397,8 +437,10 @@ const parseId=s=>{s=s.trim();if(/^[\w-]{11}$/.test(s))return s;try{const u=new U
 function drawSetup(){const room=HERE&&song.type==='yt';$('room').hidden=!room;if(room)$('vlink').href=WEB+'#v='+song.id;$('start').classList.toggle('go',!room);$('rec').hidden=$('rechelp').hidden=room;$('sname').textContent=song.name;const seg=(el,items,cur,set)=>{el.innerHTML='';items.forEach(([v,n])=>{const b=document.createElement('button');b.textContent=n;b.setAttribute('aria-pressed',v===cur);b.onclick=()=>{set(v);store.set('opt',opt);drawSetup()};el.append(b)})};
   seg($('diff'),DIFF.map((d,i)=>[i,d]),opt.diff,v=>opt.diff=v);$('diff').parentNode.hidden=!!song.notes;
   seg($('ctl'),[['strum','Frets + strum'],['tap','Frets only']],opt.mode,v=>opt.mode=v);$('ctlhelp').textContent=opt.mode==='strum'?'Hold the colour, then hit strum as the pick reaches the line.':'Hit the colour as the pick reaches the line. Easier with two thumbs.';
-  $('redo').hidden=room||!(song.type==='yt'&&(song.notes||song.an||song.bpm)||song.notes);$('redo').textContent=song.notes?'Remove my own notes':song.an?'Use beat notes instead':'Set the beat again';
-  $('earbox').hidden=HERE||song.type!=='yt';$('ear').textContent=song.an?'Listen to the song again':'Get the real notes from this song';$('earhelp').textContent=song.an?'Notes made from the song itself.':'The game plays the video once and listens through your microphone. After that, the notes follow the music.';$('rec').textContent=song.notes?'Tap my own notes again':'Tap my own notes'}
+  $('redo').hidden=room&&!song.tab||!(song.type==='yt'&&(song.notes||song.an||song.bpm)||song.notes||song.tab);$('redo').textContent=song.notes?'Remove my own notes':song.tab?'Remove the note file':song.an?'Use beat notes instead':'Set the beat again';
+  const tb=song.tab;$('tabadd').textContent=tb?'Use a different note file':'Add a note file';$('tabhelp').textContent=tb?`Notes from “${tb.name}”. `+(tb.off===null?'When you press Play, tap once on the first note to line it up.':'Lined up with this song.'):'A MIDI file or a Clone Hero chart (notes.chart or notes.mid) of this song. The game lines its notes up with the music.';
+  $('trackrow').style.display=tb&&tb.tracks.length>1?'grid':'none';$('track').innerHTML='';if(tb)tb.tracks.forEach((t,i)=>$('track').add(new Option(t.name,i,false,i===tb.pick)));
+  $('earbox').hidden=HERE||song.type!=='yt'||!!tb;$('ear').textContent=song.an?'Listen to the song again':'Get the real notes from this song';$('earhelp').textContent=song.an?'Notes made from the song itself.':'The game plays the video once and listens through your microphone. After that, the notes follow the music.';$('rec').textContent=song.notes?'Tap my own notes again':'Tap my own notes'}
 function openSong(s){song=s;$('err').hidden=true;show('setup');$('setup').scrollTop=0;drawSetup()}
 // Songs added from the phone are kept in this browser only
 const files=(mode,run)=>new Promise((ok,no)=>{const o=indexedDB.open('pickfall',1);o.onupgradeneeded=()=>o.result.createObjectStore('files',{keyPath:'name'});o.onerror=()=>no(o.error);o.onsuccess=()=>{const t=o.result.transaction('files',mode),q=run(t.objectStore('files'));t.oncomplete=()=>{o.result.close();ok(q.result)};t.onerror=t.onabort=()=>{o.result.close();no(t.error)}}});
@@ -410,13 +452,15 @@ async function audioSong(name,get,bpm){ac();overlay('<h2>Listening to the song</
 TUNES.forEach((t,i)=>{const b=document.createElement('button');b.id='tune'+i;b.textContent=t.name;b.onclick=()=>audioSong(t.name,()=>renderTune(t),t.bpm);$('tunes').append(b)});$('pick').onclick=()=>$('file').click();
 $('file').onchange=e=>{const f=e.target.files[0];e.target.value='';if(!f)return;const name=f.name.replace(/\.\w+$/,'');audioSong(name,async()=>{const data=await f.arrayBuffer(),buf=await ac().decodeAudioData(data.slice(0));await files('readwrite',s=>s.put({name,data})).catch(()=>{});return buf})};
 $('start').onclick=()=>{ac();begin('play')};$('rec').onclick=()=>{ac();begin('rec')};$('back').onclick=()=>{show('home');drawSongs();loadKept()};$('pause').onclick=pause;
+$('tabadd').onclick=()=>$('tabfile').click();$('track').onchange=e=>{song.tab.pick=+e.target.value;song.tab.off=null;keep();drawSetup()};
+$('tabfile').onchange=async e=>{const f=e.target.files[0],s=song;e.target.value='';if(!f)return;try{const tab=readNotes(f.name,await f.arrayBuffer());if(song!==s)return;s.tab=tab;delete s.notes;keep();drawSetup()}catch(x){console.warn(x);$('tabhelp').textContent='No playable notes were found in that file. Use a .mid file, or the notes.chart file from a Clone Hero song folder (unzip it first).'}};
 $('ear').onclick=()=>{ac();begin('listen')};
-$('redo').onclick=()=>{if(song.notes)delete song.notes;else if(song.an)delete song.an;else{delete song.bpm;delete song.phase}keep();drawSetup()};
+$('redo').onclick=()=>{if(song.notes)delete song.notes;else if(song.tab)delete song.tab;else if(song.an)delete song.an;else{delete song.bpm;delete song.phase}keep();drawSetup()};
 if(HERE)$('how').textContent='Songs from your phone play right here, and stay in your list on this device. YouTube links open in the web version.';
 const attract=gridChart(120,0,0,44,2,'poster');drawSongs();loadKept();
 // A link such as #v=VIDEOID opens straight on that song
 const openHash=()=>{const id=/^#v=([\w-]{11})$/.exec(location.hash)?.[1];if(id&&!G)openSong({...(songs.find(s=>s.id===id)||{type:'yt',id,name:'YouTube song '+id})})};addEventListener('hashchange',openHash);if(!HERE)openHash();
-window.pickfall={get G(){return G},get song(){return song},gridChart,audioChart,fitBeat,parseId}; // handy when testing in the console
+window.pickfall={readNotes,tabChart,get G(){return G},get song(){return song},gridChart,audioChart,fitBeat,parseId}; // handy when testing in the console
 tick();
 }
 </script></body></html>
