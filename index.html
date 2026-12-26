@@ -18,7 +18,7 @@ html,body{height:100%;margin:0;overscroll-behavior:none}
 body{background:var(--bg);color:var(--ink);font:500 17px/1.45 Barlow,system-ui,sans-serif;-webkit-text-size-adjust:100%}
 h1,h2{font:400 34px/1.05 "Bowlby One",Impact,sans-serif;margin:0}
 h3{font-size:17px;margin:0 0 8px}p{margin:0}.link{display:grid;place-items:center;min-height:48px;padding:6px 18px;border-radius:10px;background:var(--hot);color:#2b0d18;font-weight:700;text-decoration:none;text-align:center}
-[data-in-claude] #ready{order:1}[data-in-claude] #pick{order:2;background:var(--hot);color:#2b0d18}[data-in-claude] #mine{order:3}[data-in-claude] #linkform{order:4}[data-in-claude] #how{order:5}[data-in-claude] #linkform .go{background:var(--up);color:var(--ink)}[hidden]{display:none!important}
+[data-in-claude] #ready{order:1}[data-in-claude] #pick{order:2;background:var(--hot);color:#2b0d18}[data-in-claude] #mine{order:3}[data-in-claude] #linkform{order:4}[data-in-claude] #how{order:5}[data-in-claude] #credits{order:6}summary{min-height:44px;display:list-item;padding:10px 0;cursor:pointer}#credits a{color:var(--hot)}[data-in-claude] #linkform .go{background:var(--up);color:var(--ink)}[hidden]{display:none!important}
 button,input,select{font:600 17px Barlow,system-ui,sans-serif;color:inherit}
 button{border:0;border-radius:10px;min-height:48px;padding:0 18px;background:var(--up);cursor:pointer;touch-action:manipulation}
 button.go{background:var(--hot);color:#2b0d18;font-weight:700}
@@ -83,10 +83,11 @@ grid-template:"vid vid" auto "hud hud" 48px "road road" minmax(0,1fr) "fret fret
     <p class="err" id="err" role="alert" hidden></p>
     <button class="go">Make it playable</button>
   </form>
-  <section id="ready"><h3>Ready to play</h3><div class="two" id="tunes"></div></section>
+  <section id="ready"><h3>Songs ready to play</h3><div class="two" id="tunes"></div></section>
   <button id="pick">Add a song from my phone</button>
   <input type="file" id="file" accept="audio/*,video/mp4" hidden>
   <p class="dim" id="how">For a link, tap the beat to start fast, or add a note file of the song so the notes follow the real tune. Files from your phone get notes from the music straight away.</p>
+  <details id="credits" class="dim"><summary>Music credits</summary><p style="margin-top:8px"></p></details>
   <section id="mine" hidden><h3>Your songs</h3><div id="songs"></div></section>
 </div></main>
 
@@ -273,6 +274,21 @@ const TUNES=[
  {name:'Paper Lanterns',bpm:96,roots:[43,43,48,48,40,40,50,50],riff:[[0,0,3],[3,7,1],[4,12,2],[6,14,2]],solo:[[0,16,2],[2,14,1],[3,12,1],[4,19,3],[7,16,1]]},
  {name:'Night Bus Home',bpm:146,roots:[40,40,43,43,45,45,47,43],riff:[[0,0,1],[1,0,1],[2,12,1],[3,0,1],[4,10,1],[5,0,1],[6,7,2]],solo:[[0,12,1],[1,15,1],[2,19,2],[4,17,1],[5,15,1],[6,12,2]]},
  {name:'Copper Kettle',bpm:112,roots:[38,38,43,38,36,43,38,45],riff:[[0,0,2],[3,3,1],[4,5,1],[5,7,1],[6,12,2]],solo:[[0,24,1],[1,22,1],[2,19,1],[3,17,1],[4,19,2],[6,12,2]]}];
+// Recordings by Kevin MacLeod, shared under CC BY 4.0. Keep the credits on the home screen.
+const TRACKS=[
+ {"name": "Hall of the Mountain King", "title": "Hall of the Mountain King", "file": "hall-of-the-mountain-king.mp3", "bpm": 160},
+ {"name": "Canon in D (8-bit)", "title": "Canon In D For 8 Bit Synths", "file": "canon-in-d-for-8-bit-synths.mp3", "bpm": 132},
+ {"name": "The Entertainer", "title": "The Entertainer", "file": "the-entertainer.mp3", "bpm": 184},
+ {"name": "Cool Rock", "title": "Cool Rock", "file": "cool-rock.mp3", "bpm": 128},
+ {"name": "Big Rock", "title": "Big Rock", "file": "big-rock.mp3", "bpm": 108},
+ {"name": "Hotrock", "title": "Hotrock", "file": "hotrock.mp3", "bpm": 124},
+ {"name": "Bet You Can", "title": "Bet You Can", "file": "bet-you-can.mp3", "bpm": 92},
+ {"name": "Take the Lead", "title": "Take the Lead", "file": "take-the-lead.mp3", "bpm": 69},
+ {"name": "Burn The World Waltz", "title": "Burn The World Waltz", "file": "burn-the-world-waltz.mp3", "bpm": 177},
+ {"name": "Chipper", "title": "Chipper", "file": "chipper.mp3", "bpm": 116}];
+async function fetchTrack(t){const res=await fetch('music/'+t.file);if(!res.ok)throw Error('download '+res.status);const all=+res.headers.get('content-length')||3e6,rd=res.body?.getReader();if(!rd)return ac().decodeAudioData(await res.arrayBuffer());
+  const parts=[];let n=0;for(;;){const{done,value}=await rd.read();if(done)break;parts.push(value);n+=value.length;const p=$('pc');if(p)p.textContent=`Loading the song… ${Math.min(99,n/all*100|0)}%`}
+  return ac().decodeAudioData(await new Blob(parts).arrayBuffer())}
 async function renderTune({bpm,roots,riff,solo}){const sr=44100,b=60/bpm,bars=32,T=bars*4*b+2,c=new (window.OfflineAudioContext||window.webkitOfflineAudioContext)(1,T*sr|0,sr),out=c.createDynamicsCompressor();out.connect(c.destination);
   const nb=c.createBuffer(1,sr,sr),nd=nb.getChannelData(0),R=rng('noise');for(let i=0;i<sr;i++)nd[i]=R()*2-1;
   const amp=c.createWaveShaper();amp.curve=Float32Array.from({length:1024},(_,i)=>Math.tanh((i/512-1)*5));const cab=c.createBiquadFilter();cab.type='lowpass';cab.frequency.value=3200;const ag=c.createGain();ag.gain.value=.3;amp.connect(cab).connect(ag).connect(out);
@@ -448,7 +464,9 @@ let kept=[];const loadKept=()=>files('readonly',s=>s.getAllKeys()).then(k=>{kept
 const playKept=name=>audioSong(name,async()=>ac().decodeAudioData((await files('readonly',s=>s.get(name))).data));
 function drawSongs(){$('mine').hidden=!songs.length&&!kept.length;$('songs').innerHTML='';for(const s of [...kept.map(name=>({name,file:1})),...songs]){const d=document.createElement('div'),a=document.createElement('button'),x=document.createElement('button');a.className='s';a.textContent=s.name;a.onclick=()=>s.file?playKept(s.name):openSong({...s});x.textContent='Remove';x.setAttribute('aria-label','Remove '+s.name);x.onclick=()=>{if(s.file){files('readwrite',o=>o.delete(s.name)).then(loadKept);return}songs=songs.filter(q=>q!==s);saveSongs();drawSongs()};d.append(a,x);$('songs').append(d)}}
 $('linkform').onsubmit=e=>{e.preventDefault();const id=parseId($('url').value);if(!id){$('err').hidden=false;$('err').textContent='That is not a YouTube video link. Copy it from the Share button on the video.';return}$('url').blur();openSong({...(songs.find(s=>s.id===id)||{type:'yt',id,name:'YouTube song '+id})})};
-async function audioSong(name,get,bpm){ac();overlay('<h2>Listening to the song</h2><p id="pc">Finding the notes…</p>');try{const buf=await get(),an=await analyse(buf,p=>$('pc').textContent=`Finding the notes… ${Math.round(p*100)}%`);if(an.on.length<8)throw 0;if(bpm)an.bpm=bpm;openSong({type:'audio',name,buf,an})}catch(e){console.error(e);show('home');$('err').hidden=false;$('err').textContent='No playable music was found in that file. Try an MP3, M4A or WAV.'}}
+async function audioSong(name,get,bpm){ac();overlay('<h2>Listening to the song</h2><p id="pc">Finding the notes…</p>');try{const buf=await get(),an=await analyse(buf,p=>$('pc').textContent=`Finding the notes… ${Math.round(p*100)}%`);if(an.on.length<8)throw 0;if(bpm)an.bpm=bpm;openSong({type:'audio',name,buf,an})}catch(e){console.error(e);show('home');$('err').hidden=false;$('err').textContent=/^download|fetch|network/i.test(e?.message||'')?'That song did not download. Check your connection and try again.':'No playable music was found in that file. Try an MP3, M4A or WAV.'}}
+TRACKS.forEach(t=>{const b=document.createElement('button');b.textContent=t.name;b.dataset.file=t.file;b.onclick=()=>audioSong(t.name,()=>fetchTrack(t),t.bpm);$('tunes').append(b)});
+$('credits').querySelector('p').innerHTML=TRACKS.map(t=>`“${t.title}”`).join(', ')+' by Kevin MacLeod (<a href="https://incompetech.com" target="_blank" rel="noopener">incompetech.com</a>). Licensed under Creative Commons: By Attribution 4.0 (<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">licence</a>). Files were made smaller for phones. '+TUNES.map(t=>`“${t.name}”`).join(', ')+' were made for Pickfall.';
 TUNES.forEach((t,i)=>{const b=document.createElement('button');b.id='tune'+i;b.textContent=t.name;b.onclick=()=>audioSong(t.name,()=>renderTune(t),t.bpm);$('tunes').append(b)});$('pick').onclick=()=>$('file').click();
 $('file').onchange=e=>{const f=e.target.files[0];e.target.value='';if(!f)return;const name=f.name.replace(/\.\w+$/,'');audioSong(name,async()=>{const data=await f.arrayBuffer(),buf=await ac().decodeAudioData(data.slice(0));await files('readwrite',s=>s.put({name,data})).catch(()=>{});return buf})};
 $('start').onclick=()=>{ac();begin('play')};$('rec').onclick=()=>{ac();begin('rec')};$('back').onclick=()=>{show('home');drawSongs();loadKept()};$('pause').onclick=pause;
